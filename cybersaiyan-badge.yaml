@@ -1,0 +1,948 @@
+# WHY2025 Cyber Saiyan Badge - ESPHome firmware (desk status puck)
+#
+# Hardware (ESP32-C3, verified from upstream firmware + KiCad PCB):
+#   I2C:       SDA=GPIO1, SCL=GPIO0   (AW9523B @ 0x5A, TSC2007 @ 0x48-0x4B)
+#   SPI disp:  CLK=GPIO6, MOSI=GPIO7  (ST7789V, 240x320)
+#   Display:   CS=GPIO10, DC=GPIO4, RST=GPIO3
+#              Backlight = AW9523B P0_0..P0_3 (LED PWM regs 0x20-0x23), no MCU pin
+#   Battery:   LiPo+ -> 100k/100k divider -> TSC2007 AUX (12-bit, Vref = 3.3V)
+#   WS2812B:   GPIO5  (7 LEDs on front dragon)
+#   Buttons:   GPIO9 = left wheel (UP), GPIO8 = right wheel (DOWN)
+#
+# UI:
+#   Pages: Home | Washer* | Printer* | Agenda* | Climate | Power | Homelab* |
+#          Controls | System        (* only while there is something to show)
+#   Short press L/R  -> next/prev page (first press after idle only wakes)
+#   Hold L           -> LEDs on/off; on Controls: select next item
+#   Hold R           -> cycle backlight; on Controls: toggle selected item
+#
+# Reads raw HA entities only; nothing on the HA side is badge-specific.
+# Homelab shows only if sensor.homelab_firing_alerts exists in HA.
+# Controls need "Allow the device to perform Home Assistant actions"
+# enabled on the ESPHome integration.
+#
+# AW9523B init (from cybersaiyan-badge/main/badge/led.c):
+#   reg 0x11 = 0x01  GCR: ISEL = IMAX * 3/4
+#   reg 0x12 = 0x80  P0 mode: P0_0..P0_6 LED mode, P0_7 GPIO
+#   reg 0x13 = 0x80  P1 mode: P1_0..P1_6 LED mode, P1_7 GPIO
+#   regs 0x20..0x23  brightness 0-255 for the 4 backlight LEDs
+
+substitutions:
+  device: "cybersaiyan-badge"
+  name: "Cyber Saiyan Badge"
+
+  # HA entities (override here, no need to touch the lambdas)
+  ha_temp_entity: "sensor.temperature"
+  ha_hum_entity: "sensor.humidity"
+  ha_weather_entity: "weather.forecast_home"
+  ha_co2_entity: "sensor.living_room_co2"
+  ha_co2_warn_entity: "input_number.alert_co2_warning"
+  ha_co2_crit_entity: "input_number.alert_co2_critical"
+  ha_power_entity: "sensor.meterkast_p1_dongle_pro_power_consumed"
+  ha_water_entity: "sensor.meterkast_p1_dongle_pro_watermeter_pulse"  # L/min
+  ha_washer_prefix: "sensor.washer"    # _machine_state, _job_state, _completion_time
+  ha_printer_prefix: "sensor.a1mini"   # _print_status, _print_progress, _remaining_time (h)
+  ha_calendar_entity: "calendar.family"
+  ha_alerts_entity: "sensor.homelab_firing_alerts"
+
+  plant1_entity: "plant.akram_plant_2"
+  plant1_name: "Akram plant"
+  plant2_entity: "plant.avocado"
+  plant2_name: "Avocado"
+  plant3_entity: "plant.lemon_2"
+  plant3_name: "Lemon"
+  plant4_entity: "plant.orchid"
+  plant4_name: "Orchid"
+  plant5_entity: "plant.robiya_plant"
+  plant5_name: "Robiya plant"
+
+  # Quick controls (any entity homeassistant.toggle understands)
+  ctl1_entity: "light.desk_lamps"
+  ctl1_name: "Desk lamps"
+  ctl2_entity: "light.ambient_lights"
+  ctl2_name: "Ambient lights"
+  ctl3_entity: "light.living_room_tv_lamp"
+  ctl3_name: "TV lamp"
+
+esphome:
+  name: ${device}
+  friendly_name: ${name}
+  min_version: 2025.10.0
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: ESP32C3
+  cpu_frequency: 160MHZ
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_SPIRAM_SUPPORT: n
+
+logger:
+  level: INFO
+
+packages:
+  base: !include common/base.yaml
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    timezone: Europe/Amsterdam
+
+i2c:
+  - id: i2c_bus
+    sda: GPIO1
+    scl: GPIO0
+    scan: true
+    frequency: 400kHz
+
+spi:
+  - id: spi_bus
+    clk_pin: GPIO6
+    mosi_pin: GPIO7
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_huge
+    size: 64
+    glyphs: "0123456789:.,-+° %WCkL/min"
+  - file: "gfonts://Roboto"
+    id: font_large
+    size: 36
+  - file: "gfonts://Roboto"
+    id: font_medium
+    size: 22
+    glyphsets: [GF_Latin_Kernel]
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 16
+    glyphsets: [GF_Latin_Kernel]
+  - file: "gfonts://Roboto"
+    id: font_tiny
+    size: 12
+    glyphsets: [GF_Latin_Kernel]
+
+globals:
+  # Page ids: 0 HOME, 1 WASHER, 2 PRINTER, 3 AGENDA, 4 CLIMATE, 5 POWER,
+  #           6 HOMELAB, 7 CONTROLS, 8 SYSTEM
+  - id: current_page
+    type: int
+    restore_value: false
+    initial_value: "0"
+  - id: active_pages
+    type: uint16_t
+    restore_value: false
+    initial_value: "0x1B1"  # fixed pages; context pages added at runtime
+  # Formatted once a second by the interval below; empty = nothing to show.
+  - id: washer_line
+    type: std::string
+    restore_value: false
+  - id: printer_line
+    type: std::string
+    restore_value: false
+  - id: event_line
+    type: std::string
+    restore_value: false
+  - id: plants_line
+    type: std::string
+    restore_value: false
+  - id: leds_enabled
+    type: bool
+    restore_value: true
+    initial_value: "true"
+  - id: ctl_cursor
+    type: int
+    restore_value: false
+    initial_value: "0"
+  # Backlight level requested via the HA light (0..1); idle dimming applies on top.
+  - id: bl_level
+    type: float
+    restore_value: false
+    initial_value: "1.0"
+  # 0 = active, 1 = dimmed, 2 = off
+  - id: idle_state
+    type: int
+    restore_value: false
+    initial_value: "0"
+  - id: last_activity
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: swallow_click
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: tsc_addr
+    type: uint8_t
+    restore_value: false
+    initial_value: "0"
+
+# AW9523B and TSC2007 have no native ESPHome component, so we poke them via the i2c bus.
+script:
+  - id: apply_backlight
+    then:
+      - lambda: |-
+          auto *bus = id(i2c_bus);
+          const uint8_t ADDR = 0x5A;
+          auto write_reg = [&](uint8_t reg, uint8_t val) {
+            uint8_t buf[2] = {reg, val};
+            return bus->write(ADDR, buf, 2) == esphome::i2c::ERROR_OK;
+          };
+          static bool initialized = false;
+          if (!initialized) {
+            if (!write_reg(0x7F, 0x00)) {
+              ESP_LOGW("aw9523", "AW9523B not responding at 0x%02X", ADDR);
+              return;
+            }
+            delay(5);
+            write_reg(0x11, 0x01);
+            write_reg(0x12, 0x80);
+            write_reg(0x13, 0x80);
+            initialized = true;
+            ESP_LOGI("aw9523", "AW9523B initialized");
+          }
+          float lvl = id(bl_level);
+          if (id(idle_state) == 1) lvl = std::min(lvl, 0.08f);
+          if (id(idle_state) == 2) lvl = 0.0f;
+          uint8_t v = (uint8_t) std::max(0.0f, std::min(255.0f, lvl * 255.0f));
+          for (uint8_t reg = 0x20; reg <= 0x23; reg++) write_reg(reg, v);
+          // Nothing to see with the backlight off, so stop redrawing.
+          if (v == 0) {
+            id(badge_display).stop_poller();
+          } else {
+            id(badge_display).start_poller();
+            if (id(badge_display).is_ready()) id(badge_display).update();
+          }
+          ESP_LOGD("aw9523", "backlight = %u (idle %d)", v, id(idle_state));
+
+  - id: nav
+    parameters:
+      dir: int
+    then:
+      - lambda: |-
+          const int N = 9;
+          int p = id(current_page);
+          for (int i = 0; i < N; i++) {
+            p = (p + dir + N) % N;
+            if (id(active_pages) & (1 << p)) break;
+          }
+          id(current_page) = p;
+          id(ctl_cursor) = 0;
+          id(badge_display).update();
+
+  - id: update_status_leds
+    then:
+      - lambda: |-
+          if (!id(leds_enabled)) {
+            auto off = id(front_leds).turn_off();
+            off.perform();
+            return;
+          }
+
+          float power = id(ha_power).has_state() ? id(ha_power).state : 0.0f;
+
+          float r, g, b, brightness;
+          if (power < 200) {
+            r = 0.0f; g = 1.0f; b = 0.2f; brightness = 0.15f;
+          } else if (power < 800) {
+            r = 0.4f; g = 1.0f; b = 0.0f; brightness = 0.20f;
+          } else if (power < 2000) {
+            r = 1.0f; g = 0.7f; b = 0.0f; brightness = 0.30f;
+          } else if (power < 3500) {
+            r = 1.0f; g = 0.3f; b = 0.0f; brightness = 0.45f;
+          } else {
+            r = 1.0f; g = 0.0f; b = 0.0f; brightness = 0.60f;
+          }
+          auto call = id(front_leds).turn_on();
+          call.set_rgb(r, g, b);
+          call.set_brightness(brightness);
+          call.set_transition_length(800);
+          call.perform();
+
+  - id: wake
+    then:
+      - lambda: |-
+          id(last_activity) = millis();
+          if (id(idle_state) != 0) {
+            id(swallow_click) = true;
+            id(idle_state) = 0;
+            id(apply_backlight).execute();
+          }
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto st = [](text_sensor::TextSensor *t) -> std::string {
+            return t->has_state() ? t->state : "";
+          };
+          // Days since 1970-01-01 for a civil date (H. Hinnant's algorithm).
+          auto days_from_civil = [](int y, int m, int d) -> int64_t {
+            y -= m <= 2;
+            int era = (y >= 0 ? y : y - 399) / 400;
+            unsigned yoe = y - era * 400;
+            unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+            unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            return era * 146097LL + doe - 719468;
+          };
+          auto now = id(ha_time).now();
+
+          // Washer: "Rinse - 34 min left"
+          std::string wl;
+          std::string ws = st(id(washer_state));
+          if (ws == "run" || ws == "pause") {
+            std::string job = st(id(washer_job));
+            for (auto &c : job) if (c == '_') c = ' ';
+            if (!job.empty() && job != "none") job[0] = toupper(job[0]); else job = "Running";
+            int Y, M, D, h, mi, s;
+            int left = -1;
+            if (now.is_valid() &&
+                sscanf(st(id(washer_done)).c_str(), "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &mi, &s) == 6) {
+              int64_t done = days_from_civil(Y, M, D) * 86400 + h * 3600 + mi * 60 + s;  // HA sends UTC
+              left = std::max<int64_t>(0, (done - (int64_t) now.timestamp) / 60);
+            }
+            wl = left >= 0 ? str_sprintf("%s - %d min left", job.c_str(), left) : job;
+            if (ws == "pause") wl += " (paused)";
+          }
+          id(washer_line) = wl;
+
+          // Printer: "42% - 1:05 left"
+          std::string pl;
+          std::string ps = st(id(printer_status));
+          if (ps == "running" || ps == "pause" || ps == "prepare") {
+            int pct = id(printer_progress).has_state() ? (int) id(printer_progress).state : 0;
+            float hrs = id(printer_remaining).has_state() ? id(printer_remaining).state : NAN;
+            if (std::isnan(hrs)) {
+              pl = str_sprintf("%d%%", pct);
+            } else {
+              int mins = (int) (hrs * 60 + 0.5f);
+              pl = str_sprintf("%d%% - %d:%02d left", pct, mins / 60, mins % 60);
+            }
+            if (ps == "pause") pl += " (paused)";
+          }
+          id(printer_line) = pl;
+
+          // Next calendar event: "Today 20:00 Volleybal"
+          std::string el;
+          std::string msg = st(id(cal_message));
+          int Y, M, D, h, mi;
+          if (!msg.empty() && msg != "unknown" && now.is_valid() &&
+              sscanf(st(id(cal_start)).c_str(), "%d-%d-%d %d:%d", &Y, &M, &D, &h, &mi) == 5) {
+            int64_t diff = days_from_civil(Y, M, D) - days_from_civil(now.year, now.month, now.day_of_month);
+            static const char *wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            std::string day = diff == 0 ? "Today" : diff == 1 ? "Tomorrow"
+                            : wd[(days_from_civil(Y, M, D) + 4) % 7];
+            bool all_day = st(id(cal_all_day)) == "True" || st(id(cal_all_day)) == "true";
+            el = all_day ? day + " " + msg : str_sprintf("%s %02d:%02d %s", day.c_str(), h, mi, msg.c_str());
+          }
+          id(event_line) = el;
+
+          // Plants with state "problem"
+          std::string pls;
+          text_sensor::TextSensor *plants[] = {id(plant1), id(plant2), id(plant3), id(plant4), id(plant5)};
+          const char *pnames[] = {"${plant1_name}", "${plant2_name}", "${plant3_name}",
+                                  "${plant4_name}", "${plant5_name}"};
+          for (int i = 0; i < 5; i++) {
+            if (st(plants[i]) != "problem") continue;
+            if (!pls.empty()) pls += ", ";
+            pls += pnames[i];
+          }
+          id(plants_line) = pls;
+
+          uint16_t m = 0x1B1;
+          if (!wl.empty()) m |= 1 << 1;
+          if (!pl.empty()) m |= 1 << 2;
+          if (!el.empty() || !pls.empty()) m |= 1 << 3;
+          if (id(ha_alerts).has_state() && !std::isnan(id(ha_alerts).state)) m |= 1 << 6;
+          id(active_pages) = m;
+          if (!(m & (1 << id(current_page)))) id(current_page) = 0;
+
+          int ns = 0;
+          if (id(auto_dim).state) {
+            uint32_t idle_s = (millis() - id(last_activity)) / 1000;
+            float off_after = id(off_after_s).state;
+            if (off_after > 0 && idle_s >= off_after) ns = 2;
+            else if (idle_s >= id(dim_after_s).state) ns = 1;
+          }
+          if (ns != id(idle_state)) {
+            id(idle_state) = ns;
+            id(apply_backlight).execute();
+          }
+
+output:
+  - platform: template
+    id: backlight_out
+    type: float
+    write_action:
+      - lambda: |-
+          id(bl_level) = state;
+          id(apply_backlight).execute();
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: "Backlight"
+    output: backlight_out
+    gamma_correct: 1.0
+    restore_mode: RESTORE_DEFAULT_ON
+    default_transition_length: 0s
+    icon: mdi:brightness-6
+
+  - platform: esp32_rmt_led_strip
+    id: front_leds
+    name: "Front RGB LEDs"
+    pin: GPIO5
+    num_leds: 7
+    channel_colors: GRB
+    chipset: ws2812
+    default_transition_length: 500ms
+    effects:
+      - random:
+      - pulse:
+      - strobe:
+      - addressable_rainbow:
+
+switch:
+  - platform: template
+    id: auto_dim
+    name: "Auto-dim"
+    icon: mdi:brightness-auto
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    on_turn_off:
+      - script.execute: wake
+
+number:
+  - platform: template
+    id: dim_after_s
+    name: "Dim after"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 5
+    max_value: 600
+    step: 5
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    id: off_after_s
+    name: "Screen off after"
+    icon: mdi:timer-off-outline
+    unit_of_measurement: s
+    min_value: 0      # 0 = never turn off, only dim
+    max_value: 3600
+    step: 10
+    initial_value: 120
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
+sensor:
+  - platform: homeassistant
+    id: ha_temp
+    entity_id: ${ha_temp_entity}
+  - platform: homeassistant
+    id: ha_hum
+    entity_id: ${ha_hum_entity}
+  - platform: homeassistant
+    id: ha_co2
+    entity_id: ${ha_co2_entity}
+  - platform: homeassistant
+    id: ha_co2_warn
+    entity_id: ${ha_co2_warn_entity}
+  - platform: homeassistant
+    id: ha_co2_crit
+    entity_id: ${ha_co2_crit_entity}
+  - platform: homeassistant
+    id: ha_power
+    entity_id: ${ha_power_entity}
+    on_value:
+      - script.execute: update_status_leds
+  - platform: homeassistant
+    id: ha_water
+    entity_id: ${ha_water_entity}
+  - platform: homeassistant
+    id: ha_alerts
+    entity_id: ${ha_alerts_entity}
+  - platform: homeassistant
+    id: printer_progress
+    entity_id: ${ha_printer_prefix}_print_progress
+  - platform: homeassistant
+    id: printer_remaining
+    entity_id: ${ha_printer_prefix}_remaining_time
+
+  - platform: template
+    id: battery_voltage
+    name: "Battery Voltage"
+    device_class: voltage
+    state_class: measurement
+    unit_of_measurement: V
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      auto *bus = id(i2c_bus);
+      if (id(tsc_addr) == 0) {
+        for (uint8_t a = 0x48; a <= 0x4B; a++) {
+          if (bus->write(a, nullptr, 0) == esphome::i2c::ERROR_OK) { id(tsc_addr) = a; break; }
+        }
+        if (id(tsc_addr) == 0) {
+          ESP_LOGW("tsc2007", "TSC2007 not found at 0x48-0x4B");
+          return NAN;
+        }
+        ESP_LOGI("tsc2007", "TSC2007 at 0x%02X", id(tsc_addr));
+      }
+      // Command: C3..C0 = 0010 (measure AUX), PD = 00, M = 0 (12-bit)
+      uint8_t cmd = 0x20;
+      uint8_t buf[2];
+      if (bus->write(id(tsc_addr), &cmd, 1) != esphome::i2c::ERROR_OK ||
+          bus->read(id(tsc_addr), buf, 2) != esphome::i2c::ERROR_OK) {
+        return NAN;
+      }
+      uint16_t raw = (buf[0] << 4) | (buf[1] >> 4);
+      return raw / 4096.0f * 3.3f * 2.0f;
+    filters:
+      - sliding_window_moving_average:
+          window_size: 4
+          send_every: 1
+
+  - platform: template
+    id: battery_level
+    name: "Battery"
+    device_class: battery
+    state_class: measurement
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      float v = id(battery_voltage).state;
+      if (std::isnan(v)) return NAN;
+      // Rough LiPo discharge curve, resting voltage.
+      static const float pts[][2] = {
+        {3.30f, 0}, {3.60f, 10}, {3.70f, 25}, {3.75f, 40},
+        {3.80f, 55}, {3.90f, 70}, {4.00f, 82}, {4.10f, 93}, {4.20f, 100}};
+      if (v <= pts[0][0]) return 0.0f;
+      for (int i = 1; i < 9; i++) {
+        if (v <= pts[i][0]) {
+          float t = (v - pts[i-1][0]) / (pts[i][0] - pts[i-1][0]);
+          return pts[i-1][1] + t * (pts[i][1] - pts[i-1][1]);
+        }
+      }
+      return 100.0f;
+
+  - platform: wifi_signal
+    id: rssi
+    name: "WiFi Signal"
+    update_interval: 30s
+  - platform: uptime
+    id: uptime_s
+    name: "Uptime"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      id: wifi_ip_txt
+      name: "IP Address"
+    ssid:
+      id: wifi_ssid_txt
+      name: "Connected SSID"
+  - platform: homeassistant
+    id: ha_weather
+    entity_id: ${ha_weather_entity}
+  - platform: homeassistant
+    id: washer_state
+    entity_id: ${ha_washer_prefix}_machine_state
+  - platform: homeassistant
+    id: washer_job
+    entity_id: ${ha_washer_prefix}_job_state
+  - platform: homeassistant
+    id: washer_done
+    entity_id: ${ha_washer_prefix}_completion_time
+  - platform: homeassistant
+    id: printer_status
+    entity_id: ${ha_printer_prefix}_print_status
+  - platform: homeassistant
+    id: cal_message
+    entity_id: ${ha_calendar_entity}
+    attribute: message
+  - platform: homeassistant
+    id: cal_start
+    entity_id: ${ha_calendar_entity}
+    attribute: start_time
+  - platform: homeassistant
+    id: cal_all_day
+    entity_id: ${ha_calendar_entity}
+    attribute: all_day
+  - platform: homeassistant
+    id: plant1
+    entity_id: ${plant1_entity}
+  - platform: homeassistant
+    id: plant2
+    entity_id: ${plant2_entity}
+  - platform: homeassistant
+    id: plant3
+    entity_id: ${plant3_entity}
+  - platform: homeassistant
+    id: plant4
+    entity_id: ${plant4_entity}
+  - platform: homeassistant
+    id: plant5
+    entity_id: ${plant5_entity}
+  - platform: homeassistant
+    id: ha_alerts_summary
+    entity_id: ${ha_alerts_entity}_summary
+
+binary_sensor:
+  - platform: homeassistant
+    id: ctl1_on
+    entity_id: ${ctl1_entity}
+  - platform: homeassistant
+    id: ctl2_on
+    entity_id: ${ctl2_entity}
+  - platform: homeassistant
+    id: ctl3_on
+    entity_id: ${ctl3_entity}
+
+  - platform: gpio
+    id: btn_up
+    name: "Left Wheel (UP)"
+    pin:
+      number: GPIO9
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - script.execute: wake
+    on_click:
+      - min_length: 30ms
+        max_length: 500ms
+        then:
+          - if:
+              condition:
+                lambda: "return id(swallow_click);"
+              then:
+                - lambda: "id(swallow_click) = false;"
+              else:
+                - script.execute:
+                    id: nav
+                    dir: 1
+      - min_length: 1200ms
+        max_length: 5000ms
+        then:
+          - lambda: "id(swallow_click) = false;"
+          - if:
+              condition:
+                lambda: "return id(current_page) == 7;"
+              then:
+                - lambda: |-
+                    id(ctl_cursor) = (id(ctl_cursor) + 1) % 3;
+                    id(badge_display).update();
+              else:
+                - lambda: |-
+                    id(leds_enabled) = !id(leds_enabled);
+                    ESP_LOGI("ui", "LEDs %s", id(leds_enabled) ? "on" : "off");
+                - script.execute: update_status_leds
+
+  - platform: gpio
+    id: btn_down
+    name: "Right Wheel (DOWN)"
+    pin:
+      number: GPIO8
+      mode: INPUT_PULLUP
+      inverted: true
+    on_press:
+      - script.execute: wake
+    on_click:
+      - min_length: 30ms
+        max_length: 500ms
+        then:
+          - if:
+              condition:
+                lambda: "return id(swallow_click);"
+              then:
+                - lambda: "id(swallow_click) = false;"
+              else:
+                - script.execute:
+                    id: nav
+                    dir: -1
+      - min_length: 1200ms
+        max_length: 5000ms
+        then:
+          - lambda: "id(swallow_click) = false;"
+          - if:
+              condition:
+                lambda: "return id(current_page) == 7;"
+              then:
+                - homeassistant.action:
+                    action: homeassistant.toggle
+                    data:
+                      entity_id: !lambda |-
+                        static const char *ents[] = {"${ctl1_entity}", "${ctl2_entity}", "${ctl3_entity}"};
+                        return std::string(ents[id(ctl_cursor)]);
+              else:
+                - light.turn_on:
+                    id: backlight
+                    brightness: !lambda |-
+                      float b = id(backlight).current_values.get_brightness();
+                      if (b < 0.3f) return 0.5f;
+                      if (b < 0.6f) return 0.75f;
+                      if (b < 0.9f) return 1.0f;
+                      return 0.25f;
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: badge_display
+    spi_id: spi_bus
+    cs_pin: GPIO10
+    dc_pin: GPIO4
+    reset_pin: GPIO3
+    data_rate: 40MHz
+    invert_colors: true
+    color_order: bgr
+    rotation: 270
+    buffer_size: 25%
+    update_interval: 1s
+    lambda: |-
+      const auto BG  = Color(0x10, 0x00, 0x18);  // dark purple
+      const auto FG  = Color(0xE8, 0x0B, 0x60);  // magenta saiyan
+      const auto TXT = Color(0xFF, 0xFF, 0xFF);
+      const auto DIM = Color(0xAA, 0xAA, 0xAA);
+      const auto OK  = Color(0x32, 0xCD, 0x32);  // limegreen
+      const auto WARN= Color(0xFF, 0xA5, 0x00);  // orange
+      const auto BAD = Color(0xFF, 0x33, 0x33);
+      const int W = it.get_width();
+      const int H = it.get_height();
+      const int N_PAGES = 9;
+      const uint16_t mask = id(active_pages);
+      const int page = id(current_page);
+
+      auto txt = [](text_sensor::TextSensor *t) -> std::string {
+        const auto &s = t->state;
+        if (!t->has_state() || s == "unknown" || s == "unavailable") return "";
+        return s;
+      };
+      // Greedy word wrap; returns the y below the last line drawn.
+      auto wrap = [&](int x, int y, int max_w, int line_h, int max_lines,
+                      font::Font *f, Color c, const std::string &s) -> int {
+        std::string line, word;
+        int lines = 0;
+        auto fits = [&](const std::string &t) {
+          int bx, by, bw, bh;
+          it.get_text_bounds(0, 0, t.c_str(), f, TextAlign::TOP_LEFT, &bx, &by, &bw, &bh);
+          return bw <= max_w;
+        };
+        auto flush = [&]() {
+          if (line.empty() || lines >= max_lines) return;
+          it.print(x, y, f, c, TextAlign::TOP_LEFT, line.c_str());
+          y += line_h; lines++; line.clear();
+        };
+        for (size_t i = 0; i <= s.size(); i++) {
+          if (i == s.size() || s[i] == ' ') {
+            std::string cand = line.empty() ? word : line + " " + word;
+            if (fits(cand)) line = cand; else { flush(); line = word; }
+            word.clear();
+          } else {
+            word += s[i];
+          }
+        }
+        flush();
+        return y;
+      };
+
+      it.fill(BG);
+
+      // Header bar: title, homelab alert dot, page dots for active pages
+      it.filled_rectangle(0, 0, W, 26, FG);
+      const char* titles[] = {"HOME", "WASHER", "PRINTER", "AGENDA", "CLIMATE",
+                              "POWER", "HOMELAB", "CONTROLS", "SYSTEM"};
+      it.printf(8, 13, id(font_small), TXT, TextAlign::CENTER_LEFT, "%s", titles[page]);
+      int n_active = 0;
+      for (int i = 0; i < N_PAGES; i++) if (mask & (1 << i)) n_active++;
+      int cx = W - 10 - (n_active - 1) * 12;
+      for (int i = 0; i < N_PAGES; i++) {
+        if (!(mask & (1 << i))) continue;
+        if (i == page) it.filled_circle(cx, 13, 4, TXT);
+        else           it.circle(cx, 13, 4, TXT);
+        cx += 12;
+      }
+
+      const float alerts = id(ha_alerts).has_state() ? id(ha_alerts).state : NAN;
+      const std::string alert_sum = txt(id(ha_alerts_summary));
+      const bool alert_crit = alert_sum.find("critical") != std::string::npos;
+
+      switch (page) {
+        case 0: {
+          // HOME — big clock + date, then one line per thing going on
+          auto now = id(ha_time).now();
+          if (now.is_valid()) {
+            it.strftime(W / 2, 72, id(font_huge), TXT, TextAlign::CENTER, "%H:%M", now);
+            it.strftime(W / 2, 122, id(font_medium), DIM, TextAlign::CENTER, "%A %d %b", now);
+          } else {
+            it.print(W / 2, 90, id(font_medium), DIM, TextAlign::CENTER, "Waiting for time...");
+          }
+          int y = 150;
+          auto line = [&](Color c, const std::string &label, const std::string &val) {
+            if (val.empty() || y > H - 20) return;
+            it.printf(12, y, id(font_small), c, TextAlign::TOP_LEFT, "%s", label.c_str());
+            it.printf(W - 12, y, id(font_small), TXT, TextAlign::TOP_RIGHT, "%s", val.c_str());
+            y += 22;
+          };
+          if (!std::isnan(alerts) && alerts > 0)
+            line(alert_crit ? BAD : WARN, "Homelab", str_sprintf("%.0f alert%s", alerts, alerts == 1 ? "" : "s"));
+          line(OK, "Washer", id(washer_line));
+          line(OK, "Printer", id(printer_line));
+          if (id(ha_power).has_state()) {
+            float c = id(ha_power).state;
+            line(c < 200 ? OK : (c < 2000 ? WARN : BAD), "Power", str_sprintf("%.0f W", c));
+          }
+          if (id(ha_temp).has_state())
+            line(DIM, "Outside", str_sprintf("%.1f°C", id(ha_temp).state));
+          break;
+        }
+        case 1: {
+          // WASHER
+          it.print(W / 2, 60, id(font_small), DIM, TextAlign::CENTER, "washing machine");
+          wrap(16, 90, W - 32, 30, 4, id(font_medium), TXT, id(washer_line));
+          break;
+        }
+        case 2: {
+          // PRINTER
+          std::string s = id(printer_line);
+          int pct = atoi(s.c_str());
+          it.print(W / 2, 60, id(font_small), DIM, TextAlign::CENTER, "A1 mini");
+          it.printf(W / 2, 110, id(font_huge), TXT, TextAlign::CENTER, "%d%%", pct);
+          it.rectangle(20, 150, W - 40, 16, DIM);
+          it.filled_rectangle(22, 152, (W - 44) * std::max(0, std::min(100, pct)) / 100, 12, OK);
+          size_t dash = s.find(" - ");
+          if (dash != std::string::npos)
+            it.print(W / 2, 195, id(font_medium), TXT, TextAlign::CENTER, s.substr(dash + 3).c_str());
+          break;
+        }
+        case 3: {
+          // AGENDA — next family event + plants that need care
+          int y = 40;
+          std::string ev = id(event_line);
+          if (!ev.empty()) {
+            it.print(12, y, id(font_small), DIM, "Next up");
+            y = wrap(12, y + 20, W - 24, 26, 3, id(font_medium), TXT, ev) + 10;
+          }
+          std::string pl = id(plants_line);
+          if (!pl.empty()) {
+            it.print(12, y, id(font_small), WARN, "Plants need care");
+            wrap(12, y + 20, W - 24, 22, 3, id(font_small), TXT, pl);
+          }
+          break;
+        }
+        case 4: {
+          // CLIMATE — outside temp/humidity/condition + indoor CO2 vs HA alert thresholds
+          if (id(ha_temp).has_state())
+            it.printf(W / 2 - 50, 75, id(font_huge), TXT, TextAlign::CENTER, "%.0f°", id(ha_temp).state);
+          else
+            it.print(W / 2 - 50, 75, id(font_huge), DIM, TextAlign::CENTER, "--");
+          std::string cond = txt(id(ha_weather));
+          for (auto &ch : cond) if (ch == '-') ch = ' ';
+          it.print(W / 2 + 60, 60, id(font_medium), TXT, TextAlign::CENTER, cond.empty() ? "--" : cond.c_str());
+          if (id(ha_hum).has_state())
+            it.printf(W / 2 + 60, 90, id(font_medium), DIM, TextAlign::CENTER, "%.0f%% RH", id(ha_hum).state);
+          it.print(W / 2, 118, id(font_tiny), DIM, TextAlign::CENTER, "outside");
+
+          it.line(20, 135, W - 20, 135, DIM);
+          it.print(W / 2, 152, id(font_small), DIM, TextAlign::CENTER, "living room CO2");
+          if (id(ha_co2).has_state()) {
+            float co2 = id(ha_co2).state;
+            float warn = id(ha_co2_warn).has_state() ? id(ha_co2_warn).state : 1000;
+            float crit = id(ha_co2_crit).has_state() ? id(ha_co2_crit).state : 1200;
+            auto col = co2 < warn ? OK : (co2 < crit ? WARN : BAD);
+            it.printf(W / 2, 190, id(font_large), col, TextAlign::CENTER, "%.0f ppm", co2);
+          } else {
+            it.print(W / 2, 190, id(font_large), DIM, TextAlign::CENTER, "-- ppm");
+          }
+          break;
+        }
+        case 5: {
+          // POWER — big consuming W + water flow below
+          float c = id(ha_power).has_state() ? id(ha_power).state : NAN;
+          float w = id(ha_water).has_state() ? id(ha_water).state : NAN;
+          it.print(W / 2, 55, id(font_small), DIM, TextAlign::CENTER, "consuming");
+          if (!std::isnan(c)) {
+            auto col = c < 800 ? OK : (c < 2500 ? WARN : BAD);
+            it.printf(W / 2, 95, id(font_huge), col, TextAlign::CENTER, "%.0f W", c);
+          } else {
+            it.print(W / 2, 95, id(font_huge), DIM, TextAlign::CENTER, "-- W");
+          }
+          it.line(20, 150, W - 20, 150, DIM);
+          it.print(W / 2, 175, id(font_small), DIM, TextAlign::CENTER, "water");
+          if (!std::isnan(w)) {
+            auto col = w > 0.1f ? OK : DIM;
+            it.printf(W / 2, 210, id(font_large), col, TextAlign::CENTER, "%.1f L/min", w);
+          } else {
+            it.print(W / 2, 210, id(font_large), DIM, TextAlign::CENTER, "-- L/min");
+          }
+          break;
+        }
+        case 6: {
+          // HOMELAB — Alertmanager firing alerts (via HA rest sensor)
+          if (std::isnan(alerts)) {
+            it.print(W / 2, 110, id(font_medium), DIM, TextAlign::CENTER, "no data");
+          } else if (alerts == 0) {
+            it.print(W / 2, 95, id(font_huge), OK, TextAlign::CENTER, "0");
+            it.print(W / 2, 150, id(font_medium), OK, TextAlign::CENTER, "all quiet");
+          } else {
+            it.printf(W / 2, 65, id(font_huge), alert_crit ? BAD : WARN, TextAlign::CENTER, "%.0f", alerts);
+            it.print(W / 2, 102, id(font_small), DIM, TextAlign::CENTER, alerts == 1 ? "alert firing" : "alerts firing");
+            wrap(12, 122, W - 24, 20, 5, id(font_small), TXT, alert_sum);
+          }
+          break;
+        }
+        case 7: {
+          // CONTROLS — hold L to select, hold R to toggle
+          const char *names[] = {"${ctl1_name}", "${ctl2_name}", "${ctl3_name}"};
+          binary_sensor::BinarySensor *states[] = {id(ctl1_on), id(ctl2_on), id(ctl3_on)};
+          for (int i = 0; i < 3; i++) {
+            int y = 45 + i * 52;
+            bool sel = i == id(ctl_cursor);
+            if (sel) it.filled_rectangle(8, y, W - 16, 44, Color(0x3A, 0x10, 0x40));
+            it.print(20, y + 22, id(font_medium), TXT, TextAlign::CENTER_LEFT, names[i]);
+            const char *st = !states[i]->has_state() ? "?" : (states[i]->state ? "ON" : "off");
+            it.print(W - 20, y + 22, id(font_medium), states[i]->state ? OK : DIM,
+                     TextAlign::CENTER_RIGHT, st);
+          }
+          it.print(W / 2, H - 10, id(font_tiny), DIM, TextAlign::CENTER,
+                   "hold L: select     hold R: toggle");
+          break;
+        }
+        case 8: {
+          // SYSTEM
+          int y = 50;
+          auto row = [&](const char *k, Color c, const std::string &v) {
+            it.print(15, y, id(font_small), DIM, k);
+            it.printf(W - 15, y, id(font_small), c, TextAlign::TOP_RIGHT, "%s", v.c_str());
+            y += 26;
+          };
+          row("SSID", TXT, id(wifi_ssid_txt).state);
+          row("IP", TXT, id(wifi_ip_txt).state);
+          if (id(rssi).has_state()) {
+            float r = id(rssi).state;
+            row("RSSI", r > -60 ? OK : (r > -75 ? WARN : BAD), str_sprintf("%.0f dBm", r));
+          }
+          if (id(battery_voltage).has_state() && !std::isnan(id(battery_voltage).state)) {
+            float v = id(battery_voltage).state;
+            row("Battery", v > 3.7f ? OK : (v > 3.5f ? WARN : BAD),
+                str_sprintf("%.0f%%  %.2f V", id(battery_level).state, v));
+          } else {
+            row("Battery", DIM, "n/a");
+          }
+          if (id(uptime_s).has_state()) {
+            int s = (int) id(uptime_s).state;
+            int d = s / 86400, h = (s % 86400) / 3600, m = (s % 3600) / 60;
+            row("Uptime", TXT, d > 0 ? str_sprintf("%dd %dh %dm", d, h, m) : str_sprintf("%dh %dm", h, m));
+          }
+          row("Backlight", TXT, str_sprintf("%.0f%%%s", id(bl_level) * 100,
+                                            id(auto_dim).state ? "  auto-dim" : ""));
+          break;
+        }
+      }

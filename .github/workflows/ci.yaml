@@ -1,0 +1,55 @@
+name: ci
+permissions:
+  contents: read
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  yamllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: yamllint -s .
+  esphome-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: ESPHome version of the dashboard in homeops
+        run: |
+          v=$(curl -fsSL https://raw.githubusercontent.com/fmurodov/homeops/master/kubernetes/apps/talos1018/home-automation/esphome/app/deployment.yaml | grep -o 'esphome/esphome:[0-9.]*' | cut -d: -f2)
+          test -n "$v"
+          echo "ESPHOME_VERSION=$v" >> "$GITHUB_ENV"
+      - run: python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q "esphome==$ESPHOME_VERSION"
+      - run: ./scripts/dummy-secrets.sh
+      - name: esphome config
+        run: |
+          rc=0
+          for f in *.yaml; do
+            [ "$f" = secrets.yaml ] && continue
+            echo "::group::$f"
+            /tmp/venv/bin/esphome config "$f" > /dev/null || { echo "::error file=$f::esphome config failed"; rc=1; }
+            echo "::endgroup::"
+          done
+          exit $rc
+  gitleaks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # the action lists PR commits
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

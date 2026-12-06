@@ -1,0 +1,247 @@
+substitutions:
+  device_name: p1-dongle-pro
+  device_description: "P1 Dongle Pro (ESP32) module to read your smart meter"
+  friendly_name: P1 Dongle Pro
+  prj_version: "25.02.01"
+  local_domain: ".home"
+
+esphome:
+  name: ${device_name}
+  comment: "${device_description}"
+  area: Meterkast
+  name_add_mac_suffix: false
+  project:
+    name: "smartstuff.p1_dongle_pro"
+    version: ${prj_version}
+  platformio_options:
+    upload_speed: 1500000
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: arduino
+
+improv_serial:
+  next_url: http://{{ip_address}}
+
+status_led:
+  pin:
+    number: 7
+    inverted: true
+    id: led
+
+globals:
+  - id: totalWaterUsage
+    type: int
+    restore_value: true
+    initial_value: "0"
+
+packages:
+  base: !include common/base.yaml
+
+api:
+  reboot_timeout: 15min
+  actions:
+    - action: p1_dongle_reboot
+      then:
+        - button.press:
+            id: reboot
+    - action: set_water_reading
+      variables:
+        meter_value: int
+      then:
+        - globals.set:
+            id: totalWaterUsage
+            value: !lambda "return ( meter_value );"
+
+wifi:
+  power_save_mode: none
+  fast_connect: true
+  reboot_timeout: 15min
+  domain: ${local_domain}
+  ap:
+    ssid: ${device_name}
+    ap_timeout: 15s
+
+dashboard_import:
+  package_import_url: github://mhendriks/esphome-p1/p1-dongle-pro.yaml@main
+
+logger:
+  level: INFO
+
+uart:
+  rx_pin:
+    number: 10
+    inverted: true
+  baud_rate: 115200
+
+dsmr:
+  water_mbus_id: 2
+  max_telegram_length: 1700
+
+button:
+  - platform: restart
+    name: "_Restart device"
+    id: reboot
+  - platform: factory_reset
+    name: "_Restart with Factory Default Settings"
+  - platform: template
+    name: "_Reset - Total Water Counter"
+    id: button_reset_total
+    on_press:
+      - globals.set:
+          id: totalWaterUsage
+          value: "0"
+
+sensor:
+  - platform: pulse_counter
+    pin:
+      number: 5
+      mode:
+        input: true
+        pullup: true
+    id: watermeter_pulse
+    name: "Watermeter pulse"
+    count_mode:
+      rising_edge: DISABLE
+      falling_edge: INCREMENT
+    device_class: volume_flow_rate
+    state_class: measurement
+    update_interval: 1s
+    internal_filter: 13us
+    accuracy_decimals: 0
+    unit_of_measurement: "L/min"
+    # 1 pulse = 1 L. The value is pulses per minute over the last 1 s window,
+    # so x / 60 is the number of pulses (litres) seen in that window.
+    on_value:
+      then:
+        - lambda: |-
+            id(totalWaterUsage) += (int) roundf(x / 60.0f);
+
+  - platform: template
+    name: "Watermeter total"
+    state_class: "total_increasing"
+    device_class: "water"
+    icon: mdi:water
+    update_interval: 1s
+    unit_of_measurement: L
+    accuracy_decimals: 0
+    lambda: |-
+      return id(totalWaterUsage);
+
+  - platform: dsmr
+    energy_delivered_tariff1:
+      name: "Energy Consumed Tariff 1"
+      state_class: total_increasing
+      device_class: energy
+    energy_delivered_tariff2:
+      name: "Energy Consumed Tariff 2"
+      state_class: total_increasing
+      device_class: energy
+    energy_returned_tariff1:
+      name: "Energy Produced Tariff 1"
+      state_class: total_increasing
+    energy_returned_tariff2:
+      name: "Energy Produced Tariff 2"
+      state_class: total_increasing
+    power_delivered:
+      name: "Power Consumed"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_returned:
+      name: "Power Produced"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    electricity_failures:
+      name: "Electricity Failures"
+      icon: mdi:alert
+    electricity_long_failures:
+      name: "Long Electricity Failures"
+      icon: mdi:alert
+    voltage_l1:
+      name: "Voltage Phase 1"
+    voltage_l2:
+      name: "Voltage Phase 2"
+    voltage_l3:
+      name: "Voltage Phase 3"
+    current_l1:
+      name: "Current Phase 1"
+    current_l2:
+      name: "Current Phase 2"
+    current_l3:
+      name: "Current Phase 3"
+    power_delivered_l1:
+      name: "Power Consumed Phase 1"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_delivered_l2:
+      name: "Power Consumed Phase 2"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_delivered_l3:
+      name: "Power Consumed Phase 3"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_returned_l1:
+      name: "Power Produced Phase 1"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_returned_l2:
+      name: "Power Produced Phase 2"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    power_returned_l3:
+      name: "Power Produced Phase 3"
+      unit_of_measurement: "W"
+      state_class: "measurement"
+      accuracy_decimals: 0
+      filters:
+        - multiply: 1000
+    active_energy_import_current_average_demand:
+      name: "Current Average Demand"
+    active_energy_import_maximum_demand_running_month:
+      name: "Maximum Month Demand"
+    active_energy_import_maximum_demand_last_13_months:
+      name: "13 Month Maximum Quarterly Demand"
+  - platform: uptime
+    name: "Uptime"
+
+text_sensor:
+  - platform: dsmr
+    identification:
+      name: "DSMR Identification"
+    p1_version:
+      name: "DSMR Version"
+    electricity_tariff:
+      name: "Current tariff"
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+    ssid:
+      name: "Wi-Fi SSID"
+    mac_address:
+      name: "MAC Address"
+  - platform: version
+    name: "ESPHome Version"
+    hide_timestamp: true

@@ -1,0 +1,180 @@
+# ESPTime Display + BLE Proxy
+# Weather data from Home Assistant (Buienradar)
+
+substitutions:
+  device: "esp-seed-c6-5"
+  name: "ESPTime Display - Living Room"
+
+  # Hardware pins
+  pin_clk: "19"
+  pin_cs: "21"
+  pin_mosi: "18"
+
+  # Display
+  brightness_day: "5"
+  brightness_night: "0"
+  flip_display: "false"
+  time_format_24h: "true"
+
+  # Locale
+  timezone: "Europe/Amsterdam"
+  weekdays: "Zon,Maa,Din,Woe,Don,Vri,Zat"
+
+esphome:
+  name: ${device}
+  friendly_name: ${name}
+  area: Living Room
+  min_version: 2024.6.0
+  name_add_mac_suffix: false
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+  level: WARN
+
+packages:
+  base: !include common/base.yaml
+
+wifi:
+  power_save_mode: none
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+    # Low duty cycle to ease WiFi/BLE contention on the single-core C6:
+    # ~30ms of scanning per 1100ms window (~2.7% radio time) and far fewer
+    # advertisements to forward to HA, both of which starve the display loop.
+    interval: 1100ms
+    window: 30ms
+
+bluetooth_proxy:
+  # Passive beacons only (no connectable devices), so disable active
+  # connections — holding a live BLE connection is the heaviest workload
+  # to share this single core with WiFi + the rendering display.
+  active: false
+
+time:
+  - platform: sntp
+    id: time_sntp
+    timezone: ${timezone}
+    # The single-core C6 loses FreeRTOS ticks during WiFi/BLE coexistence
+    # (interrupts disabled in RF critical sections), so the system clock runs
+    # slow. Resync often to correct that drift before it's visible — an SNTP
+    # exchange is one tiny UDP packet, negligible vs. the BLE proxy traffic.
+    update_interval: 5min
+    on_time:
+      - seconds: 0
+        then:
+          - lambda: |-
+              int hour = id(time_sntp).now().hour;
+              int brightness = (hour >= 19 || hour < 8) ? ${brightness_night} : ${brightness_day};
+              id(display_matrix)->intensity(brightness);
+
+spi:
+  clk_pin: ${pin_clk}
+  mosi_pin: ${pin_mosi}
+
+font:
+  - file: "https://github.com/trip5/Matrix-Fonts/raw/refs/heads/main/8-series/MatrixLight8X.ttf"
+    id: font_display
+    size: 8
+    glyphs: '!"#$%&()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz{}|~°'
+
+# Weather data from Home Assistant Buienradar
+sensor:
+  - platform: homeassistant
+    id: ha_temp
+    entity_id: weather.buienradar
+    attribute: temperature
+
+  - platform: homeassistant
+    id: ha_hum
+    entity_id: weather.buienradar
+    attribute: humidity
+
+text_sensor:
+  - platform: homeassistant
+    id: ha_weather_state
+    entity_id: weather.buienradar
+
+display:
+  - platform: max7219digit
+    id: display_matrix
+    cs_pin: ${pin_cs}
+    num_chips: 4
+    flip_x: ${flip_display}
+    intensity: ${brightness_day}
+    # 1s instead of 500ms halves render work, leaving more of the single
+    # core for the BLE proxy (clock only needs minute resolution anyway).
+    update_interval: 1s
+    lambda: |-
+      static int timer = 0;
+      static int page = 0;
+      static std::string weekday = "";
+      static int last_dow = -1;
+      timer++;
+
+      if (timer >= 5) { // ~5s per page at 1s
+        timer = 0;
+        page = (page + 1) % 2;
+      }
+
+      auto now = id(time_sntp).now();
+      if (!now.is_valid()) {
+        it.print(16, 4, id(font_display), TextAlign::CENTER, "SYNC...");
+        return;
+      }
+
+      char buf[32];
+
+      if (page == 0) {
+        // Update weekday only when day changes
+        if (now.day_of_week != last_dow) {
+          last_dow = now.day_of_week;
+          std::string days = "${weekdays}";
+          int pos = 0;
+          for (int i = 0; i <= last_dow - 1 && pos < days.length(); i++) {
+            size_t comma = days.find(',', pos);
+            if (i == last_dow - 1) {
+              weekday = (comma != std::string::npos)
+                ? days.substr(pos, comma - pos)
+                : days.substr(pos);
+              break;
+            }
+            pos = comma + 1;
+          }
+        }
+
+        it.print(0, 0, id(font_display), weekday.c_str());
+        int hour = now.hour;
+        const char *fmt = "%02d:%02d";
+        if (!${time_format_24h}) {
+          if (hour > 12) hour -= 12;
+          if (hour == 0) hour = 12;
+          fmt = "%d:%02d";
+        }
+        snprintf(buf, sizeof(buf), fmt, hour, now.minute);
+        it.print(32, 0, id(font_display), TextAlign::RIGHT, buf);
+
+      } else if (page == 1) {
+        // Temperature & humidity or rain indicator
+        if (!std::isnan(id(ha_temp).state)) {
+          std::string state = id(ha_weather_state).state;
+          bool raining = (state == "rainy" || state == "lightning" || state == "snowy");
+          float temp = id(ha_temp).state;
+          float hum_f = id(ha_hum).state;
+          int hum = std::isnan(hum_f) ? 0 : (int)hum_f;
+
+          if (raining) {
+            snprintf(buf, sizeof(buf), "%.1f° R", temp);
+          } else {
+            snprintf(buf, sizeof(buf), "%.1f° %d%%", temp, hum);
+          }
+          it.print(16, 4, id(font_display), TextAlign::CENTER, buf);
+        } else {
+          it.print(16, 4, id(font_display), TextAlign::CENTER, "NO DATA");
+        }
+      }
