@@ -1,0 +1,11 @@
+# Rain now or soon, from Home Assistant's Buienradar "Precipitation forecast total" (mm over the
+# integration's timeframe, from the radar at the home location). Buienradar's weather condition
+# says "rainy" for fog and drizzle, so devices use this sensor instead. Disabled by default in HA.
+substitutions:
+  rain_entity: sensor.precipitation_forecast_total
+  rain_threshold_mm: "0.1"
+
+sensor:
+  - platform: homeassistant
+    id: rain_soon
+    entity_id: ${rain_entity}

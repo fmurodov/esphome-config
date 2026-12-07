@@ -51,6 +51,7 @@ logger:
 
 packages:
   base: !include common/base.yaml
+  rain: !include common/rain-soon.yaml
 
 api:
   actions:
@@ -408,6 +409,10 @@ display:
         }
         if (!std::isnan(id(out_temp).state)) {
           std::string w = id(weather_state).state;
+          if (!std::isnan(id(rain_soon).state)) {
+            if (id(rain_soon).state >= ${rain_threshold_mm}) w = "rainy";
+            else if (w == "rainy") w = "cloudy";
+          }
           std::replace(w.begin(), w.end(), '-', ' ');
           it.printf(cx, 146, id(font_mid), Color::WHITE, TextAlign::CENTER, "%.1f° %s", id(out_temp).state, w.c_str());
         }
