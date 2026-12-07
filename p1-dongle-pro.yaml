@@ -63,9 +63,6 @@ wifi:
     ssid: ${device_name}
     ap_timeout: 15s
 
-dashboard_import:
-  package_import_url: github://mhendriks/esphome-p1/p1-dongle-pro.yaml@main
-
 logger:
   level: INFO
 

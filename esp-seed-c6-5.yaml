@@ -13,12 +13,14 @@ substitutions:
   # Display
   brightness_day: "5"
   brightness_night: "0"
+  night_start_hour: "19"
+  night_end_hour: "8"
   flip_display: "false"
   time_format_24h: "true"
 
   # Locale
   timezone: "Europe/Amsterdam"
-  weekdays: "Zon,Maa,Din,Woe,Don,Vri,Zat"
+  weekdays: '"Zon", "Maa", "Din", "Woe", "Don", "Vri", "Zat"'  # Sunday first
 
 esphome:
   name: ${device}
@@ -37,6 +39,7 @@ logger:
 
 packages:
   base: !include common/base.yaml
+  rain: !include common/rain-soon.yaml
 
 wifi:
   power_save_mode: none
@@ -70,7 +73,7 @@ time:
         then:
           - lambda: |-
               int hour = id(time_sntp).now().hour;
-              int brightness = (hour >= 19 || hour < 8) ? ${brightness_night} : ${brightness_day};
+              int brightness = (hour >= ${night_start_hour} || hour < ${night_end_hour}) ? ${brightness_night} : ${brightness_day};
               id(display_matrix)->intensity(brightness);
 
 spi:
@@ -113,8 +116,7 @@ display:
     lambda: |-
       static int timer = 0;
       static int page = 0;
-      static std::string weekday = "";
-      static int last_dow = -1;
+      static const char *const days[] = {${weekdays}};
       timer++;
 
       if (timer >= 5) { // ~5s per page at 1s
@@ -131,24 +133,7 @@ display:
       char buf[32];
 
       if (page == 0) {
-        // Update weekday only when day changes
-        if (now.day_of_week != last_dow) {
-          last_dow = now.day_of_week;
-          std::string days = "${weekdays}";
-          int pos = 0;
-          for (int i = 0; i <= last_dow - 1 && pos < days.length(); i++) {
-            size_t comma = days.find(',', pos);
-            if (i == last_dow - 1) {
-              weekday = (comma != std::string::npos)
-                ? days.substr(pos, comma - pos)
-                : days.substr(pos);
-              break;
-            }
-            pos = comma + 1;
-          }
-        }
-
-        it.print(0, 0, id(font_display), weekday.c_str());
+        it.print(0, 0, id(font_display), days[now.day_of_week - 1]);
         int hour = now.hour;
         const char *fmt = "%02d:%02d";
         if (!${time_format_24h}) {
@@ -163,7 +148,7 @@ display:
         // Temperature & humidity or rain indicator
         if (!std::isnan(id(ha_temp).state)) {
           std::string state = id(ha_weather_state).state;
-          bool raining = (state == "rainy" || state == "lightning" || state == "snowy");
+          bool raining = id(rain_soon_mm) >= ${rain_threshold_mm} || state == "lightning" || state == "snowy";
           float temp = id(ha_temp).state;
           float hum_f = id(ha_hum).state;
           int hum = std::isnan(hum_f) ? 0 : (int)hum_f;

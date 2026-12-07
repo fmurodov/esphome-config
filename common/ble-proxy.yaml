@@ -1,0 +1,23 @@
+# Seeed XIAO ESP32-C6 as an active Bluetooth proxy; the device file sets name, friendly_name and area.
+packages:
+  base: !include base.yaml
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+
+bluetooth_proxy:
+  active: true
+
+text_sensor:
+  - platform: version
+    name: "ESPHome Version"
+    hide_timestamp: true
