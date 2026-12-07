@@ -409,8 +409,8 @@ display:
         }
         if (!std::isnan(id(out_temp).state)) {
           std::string w = id(weather_state).state;
-          if (!std::isnan(id(rain_soon_mm))) {
-            if (id(rain_soon_mm) >= ${rain_threshold_mm}) w = "rainy";
+          if (!std::isnan(id(rain_soon).state)) {
+            if (id(rain_soon).state >= ${rain_threshold_mm}) w = "rainy";
             else if (w == "rainy") w = "cloudy";
           }
           std::replace(w.begin(), w.end(), '-', ' ');

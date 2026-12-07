@@ -1,40 +1,11 @@
-# Rain now or within ~2 h: sum of hourly precipitation (mm) from a Home Assistant forecast,
-# kept in the global rain_soon_mm (NaN until the first answer). Buienradar's weather condition
-# says "rainy" for fog and drizzle, so devices use this instead.
-# Needs "Allow the device to perform Home Assistant actions" on the device in Home Assistant.
+# Rain now or soon, from Home Assistant's Buienradar "Precipitation forecast total" (mm over the
+# integration's timeframe, from the radar at the home location). Buienradar's weather condition
+# says "rainy" for fog and drizzle, so devices use this sensor instead. Disabled by default in HA.
 substitutions:
-  forecast_entity: weather.forecast_home
-  rain_threshold_mm: "0.2"
+  rain_entity: sensor.precipitation_forecast_total
+  rain_threshold_mm: "0.1"
 
-api:
-  homeassistant_services: true
-  on_client_connected:
-    - script.execute: update_rain_soon
-
-globals:
-  - id: rain_soon_mm
-    type: float
-    initial_value: NAN
-
-script:
-  - id: update_rain_soon
-    then:
-      - homeassistant.action:
-          action: weather.get_forecasts
-          data:
-            entity_id: ${forecast_entity}
-            type: hourly
-          capture_response: true
-          response_template: "{{ response['${forecast_entity}'].forecast[:2] | sum(attribute='precipitation') }}"
-          on_success:
-            - lambda: |-
-                if (!response.empty()) id(rain_soon_mm) = atof(response.c_str());
-          on_error:
-            - logger.log:
-                level: WARN
-                format: "Rain forecast failed"
-
-interval:
-  - interval: 10min
-    then:
-      - script.execute: update_rain_soon
+sensor:
+  - platform: homeassistant
+    id: rain_soon
+    entity_id: ${rain_entity}

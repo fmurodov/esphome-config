@@ -148,7 +148,7 @@ display:
         // Temperature & humidity or rain indicator
         if (!std::isnan(id(ha_temp).state)) {
           std::string state = id(ha_weather_state).state;
-          bool raining = id(rain_soon_mm) >= ${rain_threshold_mm} || state == "lightning" || state == "snowy";
+          bool raining = id(rain_soon).state >= ${rain_threshold_mm} || state == "lightning" || state == "snowy";
           float temp = id(ha_temp).state;
           float hum_f = id(ha_hum).state;
           int hum = std::isnan(hum_f) ? 0 : (int)hum_f;
