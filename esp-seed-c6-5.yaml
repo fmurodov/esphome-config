@@ -1,4 +1,4 @@
-# ESPTime Display + BLE Proxy
+# ESPTime Display
 # Weather data from Home Assistant (Buienradar)
 
 substitutions:
@@ -44,30 +44,10 @@ packages:
 wifi:
   power_save_mode: none
 
-esp32_ble_tracker:
-  scan_parameters:
-    active: false
-    # Low duty cycle to ease WiFi/BLE contention on the single-core C6:
-    # ~30ms of scanning per 1100ms window (~2.7% radio time) and far fewer
-    # advertisements to forward to HA, both of which starve the display loop.
-    interval: 1100ms
-    window: 30ms
-
-bluetooth_proxy:
-  # Passive beacons only (no connectable devices), so disable active
-  # connections — holding a live BLE connection is the heaviest workload
-  # to share this single core with WiFi + the rendering display.
-  active: false
-
 time:
   - platform: sntp
     id: time_sntp
     timezone: ${timezone}
-    # The single-core C6 loses FreeRTOS ticks during WiFi/BLE coexistence
-    # (interrupts disabled in RF critical sections), so the system clock runs
-    # slow. Resync often to correct that drift before it's visible — an SNTP
-    # exchange is one tiny UDP packet, negligible vs. the BLE proxy traffic.
-    update_interval: 5min
     on_time:
       - seconds: 0
         then:
@@ -119,16 +99,14 @@ display:
     num_chips: 4
     flip_x: ${flip_display}
     intensity: ${brightness_day}
-    # 1s instead of 500ms halves render work, leaving more of the single
-    # core for the BLE proxy (clock only needs minute resolution anyway).
-    update_interval: 1s
+    update_interval: 500ms
     lambda: |-
       static int timer = 0;
       static int page = 0;
       static const char *const days[] = {${weekdays}};
       timer++;
 
-      if (timer >= 5) { // ~5s per page at 1s
+      if (timer >= 10) { // ~5s per page
         timer = 0;
         page = (page + 1) % 2;
       }
