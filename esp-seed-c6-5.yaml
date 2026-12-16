@@ -48,7 +48,6 @@ time:
   - platform: sntp
     id: time_sntp
     timezone: ${timezone}
-    update_interval: 5min
     on_time:
       - seconds: 0
         then:
@@ -100,14 +99,14 @@ display:
     num_chips: 4
     flip_x: ${flip_display}
     intensity: ${brightness_day}
-    update_interval: 1s
+    update_interval: 500ms
     lambda: |-
       static int timer = 0;
       static int page = 0;
       static const char *const days[] = {${weekdays}};
       timer++;
 
-      if (timer >= 5) { // ~5s per page at 1s
+      if (timer >= 10) { // ~5s per page
         timer = 0;
         page = (page + 1) % 2;
       }
