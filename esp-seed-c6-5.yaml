@@ -86,8 +86,13 @@ font:
     size: 8
     glyphs: '!"#$%&()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz{}|~°'
 
-# Weather data from Home Assistant Buienradar
+debug:
+
 sensor:
+  - platform: uptime
+    name: "Uptime"
+
+  # Weather data from Home Assistant Buienradar
   - platform: homeassistant
     id: ha_temp
     entity_id: weather.buienradar
@@ -99,6 +104,10 @@ sensor:
     attribute: humidity
 
 text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Reset Reason"
+
   - platform: homeassistant
     id: ha_weather_state
     entity_id: weather.buienradar
