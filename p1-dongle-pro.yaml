@@ -66,6 +66,10 @@ wifi:
 logger:
   level: INFO
 
+# Clock for syslog; default pool.ntp.org servers (ESPHome ignores DHCP NTP)
+time:
+  - platform: sntp
+
 uart:
   rx_pin:
     number: 10

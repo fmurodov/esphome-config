@@ -16,3 +16,12 @@ wifi:
   password: !secret wifi_password
   ap:
     password: !secret wifi_ap_password
+
+# Logs to VictoriaLogs; the IoT zone may reach it. Capped by each device's logger level.
+udp:
+  addresses:
+    - !secret syslog_address
+
+syslog:
+  format: RFC5424
+  level: INFO
