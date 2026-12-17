@@ -10,9 +10,13 @@ esp32:
 logger:
   level: INFO
 
-# Clock for syslog; default pool.ntp.org servers (ESPHome ignores DHCP NTP)
+# Clock for syslog. ESPHome ignores DHCP NTP; home chrony first, pool as fallback.
 time:
   - platform: sntp
+    servers:
+      - !secret ntp_server
+      - 0.pool.ntp.org
+      - 1.pool.ntp.org
 
 esp32_ble_tracker:
   scan_parameters:
