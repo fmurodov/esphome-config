@@ -84,8 +84,6 @@ logger:
 packages:
   base: !include common/base.yaml
 
-captive_portal:
-
 i2c:
   - id: i2c_bus
     sda: GPIO1

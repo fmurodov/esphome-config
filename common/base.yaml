@@ -1,4 +1,4 @@
-# Every device: encrypted API and OTA, IPv6, Wi-Fi with a fallback AP.
+# Every device: encrypted API and OTA, IPv6-only Wi-Fi, SNTP clock.
 api:
   encryption:
     key: !secret api_encryption_key
@@ -7,17 +7,17 @@ ota:
   - platform: esphome
     encryption: {}  # same key as the API
 
+# No fallback AP, captive_portal or udp/syslog: ESPHome still requires IPv4 for them.
 network:
+  enable_ipv4: false
   enable_ipv6: true
   min_ipv6_addr_count: 2
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
-    password: !secret wifi_ap_password
 
-# ESPHome ignores DHCP NTP: home chrony first, pool as fallback; a device adds to it with `id: !extend sntp_time`.
+# Home chrony first, pool as fallback; a device adds to it with `id: !extend sntp_time`.
 time:
   - platform: sntp
     id: sntp_time
@@ -25,12 +25,3 @@ time:
     servers:
       - !secret ntp_server
       - 2.pool.ntp.org
-
-# Logs to VictoriaLogs; the IoT zone may reach it. Capped by each device's logger level.
-udp:
-  addresses:
-    - !secret syslog_address
-
-syslog:
-  format: RFC5424
-  level: INFO

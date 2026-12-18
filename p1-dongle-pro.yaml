@@ -3,7 +3,6 @@ substitutions:
   device_description: "P1 Dongle Pro (ESP32) module to read your smart meter"
   friendly_name: P1 Dongle Pro
   prj_version: "25.02.01"
-  local_domain: ".home"
 
 esphome:
   name: ${device_name}
@@ -58,10 +57,6 @@ wifi:
   power_save_mode: none
   fast_connect: true
   reboot_timeout: 15min
-  domain: ${local_domain}
-  ap:
-    ssid: ${device_name}
-    ap_timeout: 15s
 
 logger:
   level: INFO
