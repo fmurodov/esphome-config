@@ -7,7 +7,7 @@ ota:
   - platform: esphome
     encryption: {}  # same key as the API
 
-# No fallback AP, captive_portal or udp/syslog: ESPHome still requires IPv4 for them.
+# No fallback AP or captive_portal: ESPHome still requires IPv4 for them.
 network:
   enable_ipv4: false
   enable_ipv6: true
@@ -25,3 +25,18 @@ time:
     servers:
       - !secret ntp_server
       - 2.pool.ntp.org
+
+# udp from esphome/esphome#24409 (IPv6-only udp); drop once it is in a release.
+external_components:
+  - source: github://pr#24409
+    components: [udp]
+    refresh: 1h
+
+# Logs to VictoriaLogs; the IoT zone may reach it. Capped by each device's logger level.
+udp:
+  addresses:
+    - !secret syslog_address
+
+syslog:
+  format: RFC5424
+  level: INFO
