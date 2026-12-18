@@ -8,7 +8,7 @@ ESPHome configs for the home fleet, one device per top-level `*.yaml`. Read `REA
 - The repo is public. Secrets only via `!secret <name>`, never inline; `secrets.yaml` lives in homeops.
   No private domains, addresses, coordinates or people's names in configs, comments, commits or PR text.
 - Tunables (entity IDs, pins, brightness) go in `substitutions:` and lambdas use `${name}`.
-- Framework is `esp-idf`, except `p1-dongle-pro` on `arduino` because `dsmr` needs it.
+- Framework is `esp-idf` on every device.
 - Every device includes `common/base.yaml` (encrypted API and OTA, IPv6, Wi-Fi with fallback AP); don't repeat those keys.
 - Devices share data only through Home Assistant (`platform: homeassistant` sensors), never device-to-device.
 - Renaming a device: change `name`, add `wifi: use_address: <old>.local` for the first OTA, then drop it.

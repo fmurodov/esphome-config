@@ -19,7 +19,6 @@ substitutions:
   time_format_24h: "true"
 
   # Locale
-  timezone: "Europe/Amsterdam"
   weekdays: '"Zon", "Maa", "Din", "Woe", "Don", "Vri", "Zat"'  # Sunday first
 
 esphome:
@@ -45,14 +44,12 @@ wifi:
   power_save_mode: none
 
 time:
-  - platform: sntp
-    id: time_sntp
-    timezone: ${timezone}
+  - id: !extend sntp_time
     on_time:
       - seconds: 0
         then:
           - lambda: |-
-              int hour = id(time_sntp).now().hour;
+              int hour = id(sntp_time).now().hour;
               int brightness = (hour >= ${night_start_hour} || hour < ${night_end_hour}) ? ${brightness_night} : ${brightness_day};
               id(display_matrix)->intensity(brightness);
 
@@ -111,7 +108,7 @@ display:
         page = (page + 1) % 2;
       }
 
-      auto now = id(time_sntp).now();
+      auto now = id(sntp_time).now();
       if (!now.is_valid()) {
         it.print(16, 4, id(font_display), TextAlign::CENTER, "SYNC...");
         return;

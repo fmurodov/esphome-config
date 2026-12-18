@@ -66,10 +66,6 @@ api:
             id(msg_until) = millis() + std::max<int32_t>(1, seconds) * 1000;
         - component.update: disp
 
-time:
-  - platform: homeassistant
-    id: ha_time
-
 sun:
   id: sun_pos
   latitude: ${lat}
@@ -388,7 +384,7 @@ display:
       const std::string mode = id(page).current_option().str();
       id(radar_shown) = mode == "Radar" || (mode == "Auto" && (id(in_range) > 0 || id(alert_count) > 0));
       if (!id(radar_shown)) {
-        auto now = id(ha_time).now();
+        auto now = id(sntp_time).now();
         if (now.is_valid()) {
           it.strftime(cx, 66, id(font_big), Color::WHITE, TextAlign::CENTER, "%H:%M", now);
           it.strftime(cx, 100, id(font_mid), id(c_type), TextAlign::CENTER, "%a %d %b", now);
