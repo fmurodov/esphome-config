@@ -19,7 +19,7 @@ esphome:
 esp32:
   board: esp32-c3-devkitm-1
   framework:
-    type: arduino
+    type: esp-idf
 
 improv_serial:
   next_url: http://{{ip_address}}
@@ -65,13 +65,6 @@ wifi:
 
 logger:
   level: INFO
-
-# Clock for syslog. ESPHome ignores DHCP NTP; home chrony first, pool as fallback.
-time:
-  - platform: sntp
-    servers:
-      - !secret ntp_server
-      - 2.pool.ntp.org
 
 uart:
   rx_pin:
