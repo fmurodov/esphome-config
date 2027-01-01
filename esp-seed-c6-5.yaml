@@ -42,6 +42,8 @@ packages:
 
 wifi:
   power_save_mode: none
+  # C6 rev v0.2 system timer jumps back at full transmit power (espressif/esp-idf#19036)
+  output_power: 15dB
 
 time:
   - id: !extend sntp_time
