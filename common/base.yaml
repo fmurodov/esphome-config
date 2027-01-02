@@ -17,7 +17,7 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
 
-# Home chrony first, pool as fallback; a device adds to it with `id: !extend sntp_time`.
+# Home chrony first, pool and Cloudflare as fallback; a device adds to it with `id: !extend sntp_time`.
 time:
   - platform: sntp
     id: sntp_time
@@ -25,6 +25,13 @@ time:
     servers:
       - !secret ntp_server
       - 2.pool.ntp.org
+      - time.cloudflare.com
+
+# ESP-IDF keeps only the first NTP server by default; drop once ESPHome sets this itself.
+esp32:
+  framework:
+    sdkconfig_options:
+      CONFIG_LWIP_SNTP_MAX_SERVERS: "3"
 
 # udp from esphome/esphome#24409 (IPv6-only udp); drop once it is in a release.
 external_components:
